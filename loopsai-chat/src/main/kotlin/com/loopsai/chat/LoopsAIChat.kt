@@ -48,8 +48,10 @@ object LoopsAIChat {
         tag: String? = "loopsai_chat"
     ): LoopsAIChatFragment {
         val fragment = newFragment(config, listener)
+        @Suppress("DEPRECATION")
         fragmentManager.beginTransaction()
             .replace(containerId, fragment, tag)
+            .setBreadCrumbShortTitle(fragment.requireArguments().getString(LoopsAIChatRegistry.ARG_TOKEN))
             .addToBackStack(tag)
             .commit()
         return fragment
