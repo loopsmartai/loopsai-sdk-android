@@ -221,7 +221,7 @@ fragment.startVirtualTryOn(mapOf("productCode" to "SKU-12345"))
 fragment.startTryOnFromQuote()
 fragment.quoteProduct(mapOf("productCode" to "SKU-12345"))   // card above the input
 fragment.clearProductQuote()
-fragment.openWithSearch("blue dress", productsOnly = false)
+fragment.openWithSearch("blue dress")
 fragment.syncCustomerDetails("cust_42")  // personalize after login
 fragment.setWebsiteFont("Inter, sans-serif")
 fragment.startNewConversation()          // discard resume pointer, start fresh

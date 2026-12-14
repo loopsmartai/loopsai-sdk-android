@@ -29,17 +29,17 @@ class LoopsAIChatActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        setContentView(R.layout.activity_loopsai_chat)
-        applySystemInsets(findViewById(R.id.fragmentContainer))
-
         val token = intent.getStringExtra(EXTRA_TOKEN)
         // If the config didn't survive process death, the registry is empty —
         // close cleanly rather than crash (the host re-launches).
         if (LoopsAIChatRegistry.config(token) == null) {
+            super.onCreate(null)
             finish()
             return
         }
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_loopsai_chat)
+        applySystemInsets(findViewById(R.id.fragmentContainer))
 
         if (savedInstanceState != null) return
 

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **`openWithSearch(query, productsOnly)` now defaults `productsOnly` to `true`** to match iOS and the web embed so AI search returns product results by default.
+
+### Fixed
+
+- **No crash when the chat is restored after process death.** The config and listener live in memory only, so a chat restored by Android after the system killed the app no longer throws in `LoopsAIChatFragment.onCreate()`. The restored chat stays inert instead: `openAsActivity()` closes its activity, a chat added with `open()` pops its own back stack entry, and a fragment from `newFragment()` stays empty until the host removes it. The anon session is kept, so reopening the chat resumes the same conversation.
+
 ### Added
 
 - Added optional widgetVersion, previewToken, and agentVersion configuration, plus developmentMode URL selection.

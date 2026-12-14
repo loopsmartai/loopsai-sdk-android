@@ -13,6 +13,7 @@ import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import androidx.fragment.app.Fragment
+import androidx.fragment.app.FragmentManager
 import androidx.lifecycle.Lifecycle
 import com.loopsai.chat.internal.LoopsAIBridgeProtocol
 import com.loopsai.chat.internal.LoopsAIChatRegistry
@@ -51,6 +52,7 @@ open class LoopsAIChatFragment : Fragment() {
         private set
 
     private var token: String? = null
+    private var isOrphaned = false
     private lateinit var config: LoopsAIChatConfig
     private lateinit var engine: LoopsChatEngine
     private var reusedWarmEngine = false
@@ -69,15 +71,17 @@ open class LoopsAIChatFragment : Fragment() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         token = requireArguments().getString(LoopsAIChatRegistry.ARG_TOKEN)
-        config = LoopsAIChatRegistry.config(token)
-            ?: throw IllegalStateException(
-                "LoopsAIChatConfig not found — present the chat via LoopsAIChat (the config did not survive process death)."
-            )
+        val registeredConfig = LoopsAIChatRegistry.config(token)
+        if (registeredConfig == null) {
+            isOrphaned = true
+            return
+        }
+        config = registeredConfig
         listener = listener ?: LoopsAIChatRegistry.listener(token)
         startFreshOnNextLoad = config.startFresh
         if (pendingSearch == null) {
             savedInstanceState?.getString("loopsai_pending_search_query")?.let {
-                pendingSearch = it to savedInstanceState.getBoolean("loopsai_pending_search_products_only")
+                pendingSearch = it to savedInstanceState.getBoolean("loopsai_pending_search_products_only", true)
             }
         }
     }
@@ -86,10 +90,14 @@ open class LoopsAIChatFragment : Fragment() {
         inflater: LayoutInflater,
         container: ViewGroup?,
         savedInstanceState: Bundle?
-    ): View = inflater.inflate(R.layout.fragment_loopsai_chat, container, false)
+    ): View = if (isOrphaned) View(inflater.context) else inflater.inflate(R.layout.fragment_loopsai_chat, container, false)
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
+        if (isOrphaned) {
+            dismissOrphaned(view)
+            return
+        }
 
         progressBar = view.findViewById(R.id.progressBar)
         errorView = view.findViewById(R.id.errorView)
@@ -111,6 +119,21 @@ open class LoopsAIChatFragment : Fragment() {
         } else {
             if (reusedWarmEngine) engine.isWebReady = false
             bootstrapSessionThenLoad()
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun dismissOrphaned(view: View) {
+        val ownedToken = token ?: return
+        view.post {
+            if (!isAdded || isRemoving) return@post
+            val fragmentManager = parentFragmentManager
+            if (fragmentManager.isStateSaved) return@post
+            val topEntry = fragmentManager.backStackEntryCount.takeIf { it > 0 }
+                ?.let { fragmentManager.getBackStackEntryAt(it - 1) } ?: return@post
+            if (topEntry.breadCrumbShortTitle?.toString() == ownedToken) {
+                fragmentManager.popBackStack(topEntry.id, FragmentManager.POP_BACK_STACK_INCLUSIVE)
+            }
         }
     }
 
@@ -255,7 +278,7 @@ open class LoopsAIChatFragment : Fragment() {
     // MARK: - Public API (native → web)
 
     fun updateContext(context: LoopsAIChatContext) {
-        if (!engine.isWebReady) return
+        if (!::engine.isInitialized || !engine.isWebReady) return
         engine.bridge.sendUpdateContext(engine.webView, context)
     }
 
@@ -300,7 +323,8 @@ open class LoopsAIChatFragment : Fragment() {
      * Open the chat in AI search / escalation mode with a prefilled query.
      * @param productsOnly restrict to product search (no chat escalation).
      */
-    fun openWithSearch(query: String, productsOnly: Boolean = false) {
+    @JvmOverloads
+    fun openWithSearch(query: String, productsOnly: Boolean = true) {
         if (!::engine.isInitialized || view == null || engine.presenter !== this || !engine.isWebReady) {
             pendingSearch = query to productsOnly
             return
@@ -350,6 +374,7 @@ open class LoopsAIChatFragment : Fragment() {
      * (`persistSession`), so a later relaunch resumes *it*.
      */
     fun startNewConversation() {
+        if (isOrphaned) return
         sessionStore.setConversationId(null, config.agentId)
         startFreshOnNextLoad = true
         engine.isWebReady = false
@@ -371,7 +396,7 @@ open class LoopsAIChatFragment : Fragment() {
     }
 
     private fun sendIfReady(action: LoopsAIBridgeProtocol.NativeAction, payload: JSONObject = JSONObject()) {
-        if (!engine.isWebReady) return
+        if (!::engine.isInitialized || !engine.isWebReady) return
         engine.bridge.send(engine.webView, action, payload)
     }
 
@@ -461,7 +486,7 @@ open class LoopsAIChatFragment : Fragment() {
     }
 
     override fun onDestroyView() {
-        if (engine.presenter === this) {
+        if (::engine.isInitialized && engine.presenter === this) {
             // Cold mode disposes the engine outright. With keep-alive on, the engine
             // normally stays warm in the pool for an instant reopen — but if it was
             // superseded in the pool (e.g. a newer presentation of the same agent),
