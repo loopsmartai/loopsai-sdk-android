@@ -63,6 +63,8 @@ open class LoopsAIChatFragment : Fragment() {
     private var startFreshOnNextLoad = false
 
     private var pendingSearch: Pair<String, Boolean>? = null
+    private var pendingEntryPoint: String? = null
+    private var entryPointConsumed = false
     private var reportedWidgetVisible: Boolean? = null
     private var isNotifyingReady = false
 
@@ -75,10 +77,21 @@ open class LoopsAIChatFragment : Fragment() {
             )
         listener = listener ?: LoopsAIChatRegistry.listener(token)
         startFreshOnNextLoad = config.startFresh
+        entryPointConsumed = entryPointConsumed ||
+            savedInstanceState?.getBoolean("loopsai_entry_point_consumed", false) == true
+        pendingEntryPoint = if (entryPointConsumed) {
+            null
+        } else {
+            savedInstanceState?.getString("loopsai_pending_entry_point") ?: config.normalizedEntryPoint
+        }
         if (pendingSearch == null) {
             savedInstanceState?.getString("loopsai_pending_search_query")?.let {
                 pendingSearch = it to savedInstanceState.getBoolean("loopsai_pending_search_products_only")
             }
+        }
+        if (pendingSearch != null) {
+            pendingEntryPoint = null
+            entryPointConsumed = true
         }
     }
 
@@ -187,7 +200,8 @@ open class LoopsAIChatFragment : Fragment() {
         val url = config.chatUrl(
             anonUserId = sessionStore.anonUserId,
             conversationId = if (fresh) null else sessionStore.conversationId(config.agentId),
-            fresh = fresh
+            fresh = fresh,
+            entryPoint = pendingEntryPoint
         )
         engine.load(url)
     }
@@ -217,6 +231,8 @@ open class LoopsAIChatFragment : Fragment() {
         revealContent()
         pendingSearch?.let { (query, productsOnly) ->
             pendingSearch = null
+            pendingEntryPoint = null
+            entryPointConsumed = true
             engine.bridge.send(
                 engine.webView,
                 LoopsAIBridgeProtocol.NativeAction.SEARCH_ESCALATION,
@@ -301,6 +317,8 @@ open class LoopsAIChatFragment : Fragment() {
      * @param productsOnly restrict to product search (no chat escalation).
      */
     fun openWithSearch(query: String, productsOnly: Boolean = false) {
+        pendingEntryPoint = null
+        entryPointConsumed = true
         if (!::engine.isInitialized || view == null || engine.presenter !== this || !engine.isWebReady) {
             pendingSearch = query to productsOnly
             return
@@ -399,10 +417,13 @@ open class LoopsAIChatFragment : Fragment() {
         if (!::engine.isInitialized || view == null || engine.presenter !== this || !engine.isWebReady) return
         if (reportedWidgetVisible == visible) return
         reportedWidgetVisible = visible
-        sendIfReady(
-            LoopsAIBridgeProtocol.NativeAction.WIDGET_VISIBILITY,
-            JSONObject().put("visible", visible)
-        )
+        val payload = JSONObject().put("visible", visible)
+        if (visible && pendingEntryPoint != null) {
+            payload.put("openSource", pendingEntryPoint)
+            pendingEntryPoint = null
+            entryPointConsumed = true
+        }
+        sendIfReady(LoopsAIBridgeProtocol.NativeAction.WIDGET_VISIBILITY, payload)
     }
 
     internal fun openExternalUrl(url: String) {
@@ -433,6 +454,8 @@ open class LoopsAIChatFragment : Fragment() {
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("loopsai_entry_point_consumed", entryPointConsumed)
+        pendingEntryPoint?.let { outState.putString("loopsai_pending_entry_point", it) }
         pendingSearch?.let { (query, productsOnly) ->
             outState.putString("loopsai_pending_search_query", query)
             outState.putBoolean("loopsai_pending_search_products_only", productsOnly)

@@ -3,6 +3,7 @@ package com.loopsai.chat
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.net.URI
@@ -56,6 +57,46 @@ class LoopsAIChatConfigTest {
         assertFalse(
             LoopsAIChatConfig(agentId = "agt", locale = "   ").chatUrl(null, null).contains("locale")
         )
+    }
+
+    @Test
+    fun `entryPoint normalizes valid slugs`() {
+        assertEquals("story_banner", LoopsAIChatConfig(agentId = "agt", entryPoint = "story_banner").normalizedEntryPoint)
+        assertEquals("9-story_banner", LoopsAIChatConfig(agentId = "agt", entryPoint = " \t9-STORY_BANNER\n").normalizedEntryPoint)
+        val maxLength = "a".repeat(64)
+        assertEquals(maxLength, LoopsAIChatConfig(agentId = "agt", entryPoint = maxLength).normalizedEntryPoint)
+    }
+
+    @Test
+    fun `entryPoint rejects invalid and reserved slugs`() {
+        val invalid = listOf("", " \n", "_story", "-story", "story banner", "story.banner", "story\nbanner", "öykü", "a".repeat(65))
+        val reserved = listOf(
+            "bubble", "search_escalation", "product_page", "product_question",
+            "suggest_size", "size_guide", "sidebar_deep_link", "bottom_bar_deep_link",
+            "bubble_deep_link", "deep_link"
+        )
+        for (raw in invalid + reserved.map { " ${it.uppercase()}\n" }) {
+            assertNull("entryPoint: $raw", LoopsAIChatConfig(agentId = "agt", entryPoint = raw).normalizedEntryPoint)
+        }
+        assertNull(LoopsAIChatConfig(agentId = "agt").normalizedEntryPoint)
+    }
+
+    @Test
+    fun `chatUrl only includes openIntent when passed`() {
+        val config = LoopsAIChatConfig(agentId = "agt", entryPoint = " Story_Banner ")
+        val params = query(config, fresh = true, entryPoint = config.normalizedEntryPoint)
+        assertEquals("story_banner", params["openIntent"])
+        assertEquals("true", params["fresh"])
+        assertFalse(query(config).containsKey("openIntent"))
+    }
+
+    @Test
+    fun `webCacheKey ignores entryPoint`() {
+        val base = LoopsAIChatConfig(agentId = "agt")
+        val story = base.copy(entryPoint = "story_banner")
+        val footer = base.copy(entryPoint = "footer")
+        assertEquals(base.webCacheKey, story.webCacheKey)
+        assertEquals(story.webCacheKey, footer.webCacheKey)
     }
 
     @Test
@@ -177,8 +218,12 @@ class LoopsAIChatConfigTest {
         assertEquals(base.webCacheKey, base.copy(widgetVersion = " \nv7 ", previewToken = " one\n", agentVersion = "\tv3\n").webCacheKey)
     }
 
-    private fun query(config: LoopsAIChatConfig, fresh: Boolean = false): Map<String, String> =
-        URI(config.chatUrl("anon_42", "cnv_7", fresh)).rawQuery.split("&").associate { entry ->
+    private fun query(
+        config: LoopsAIChatConfig,
+        fresh: Boolean = false,
+        entryPoint: String? = null
+    ): Map<String, String> =
+        URI(config.chatUrl("anon_42", "cnv_7", fresh, entryPoint)).rawQuery.split("&").associate { entry ->
             val pair = entry.split("=", limit = 2)
             URLDecoder.decode(pair[0], "UTF-8") to URLDecoder.decode(pair[1], "UTF-8")
         }
