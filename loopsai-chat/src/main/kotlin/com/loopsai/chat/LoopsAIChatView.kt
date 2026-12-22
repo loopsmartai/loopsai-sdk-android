@@ -3,7 +3,11 @@ package com.loopsai.chat
 import android.os.Bundle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.fragment.compose.AndroidFragment
 import com.loopsai.chat.internal.LoopsAIChatRegistry
@@ -23,10 +27,12 @@ fun LoopsAIChatView(
     onResponding: ((Boolean) -> Unit)? = null,
     onProductQuoteChanged: ((LoopsProductQuote?) -> Unit)? = null,
     onAnalyticsEvent: ((LoopsAnalyticsEvent) -> Unit)? = null,
-    onError: ((LoopsError) -> Unit)? = null
+    onError: ((LoopsError) -> Unit)? = null,
+    cartHandler: LoopsAICartHandler? = null
 ) {
     // One stable token per config instance; released when this composable leaves.
-    val token = remember(config) { LoopsAIChatRegistry.register(config, null) }
+    val token = remember(config) { LoopsAIChatRegistry.register(config, null, cartHandler) }
+    var attachedFragment by remember(token) { mutableStateOf<LoopsAIChatFragment?>(null) }
     DisposableEffect(token) {
         onDispose { LoopsAIChatRegistry.release(token) }
     }
@@ -63,9 +69,20 @@ fun LoopsAIChatView(
         }
     }
 
+    SideEffect {
+        LoopsAIChatRegistry.setListener(token, listener)
+        LoopsAIChatRegistry.setCartHandler(token, cartHandler)
+        attachedFragment?.listener = listener
+        attachedFragment?.cartHandler = cartHandler
+    }
+
     AndroidFragment<LoopsAIChatFragment>(
         modifier = modifier,
         arguments = Bundle().apply { putString(LoopsAIChatRegistry.ARG_TOKEN, token) },
-        onUpdate = { fragment -> fragment.listener = listener }
+        onUpdate = { fragment ->
+            attachedFragment = fragment
+            fragment.listener = listener
+            fragment.cartHandler = cartHandler
+        }
     )
 }

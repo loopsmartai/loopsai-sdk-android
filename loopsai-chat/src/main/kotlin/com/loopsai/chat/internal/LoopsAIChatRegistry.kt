@@ -1,5 +1,6 @@
 package com.loopsai.chat.internal
 
+import com.loopsai.chat.LoopsAICartHandler
 import com.loopsai.chat.LoopsAIChatConfig
 import com.loopsai.chat.LoopsAIChatListener
 import java.util.UUID
@@ -21,11 +22,17 @@ internal object LoopsAIChatRegistry {
 
     private val configs = ConcurrentHashMap<String, LoopsAIChatConfig>()
     private val listeners = ConcurrentHashMap<String, LoopsAIChatListener>()
+    private val cartHandlers = ConcurrentHashMap<String, LoopsAICartHandler>()
 
-    fun register(config: LoopsAIChatConfig, listener: LoopsAIChatListener?): String {
+    fun register(
+        config: LoopsAIChatConfig,
+        listener: LoopsAIChatListener?,
+        cartHandler: LoopsAICartHandler? = null
+    ): String {
         val token = UUID.randomUUID().toString()
         configs[token] = config
         listener?.let { listeners[token] = it }
+        cartHandler?.let { cartHandlers[token] = it }
         return token
     }
 
@@ -38,9 +45,17 @@ internal object LoopsAIChatRegistry {
         if (listener == null) listeners.remove(token) else listeners[token] = listener
     }
 
+    fun cartHandler(token: String?): LoopsAICartHandler? = token?.let { cartHandlers[it] }
+
+    fun setCartHandler(token: String?, cartHandler: LoopsAICartHandler?) {
+        token ?: return
+        if (cartHandler == null) cartHandlers.remove(token) else cartHandlers[token] = cartHandler
+    }
+
     fun release(token: String?) {
         token ?: return
         configs.remove(token)
         listeners.remove(token)
+        cartHandlers.remove(token)
     }
 }

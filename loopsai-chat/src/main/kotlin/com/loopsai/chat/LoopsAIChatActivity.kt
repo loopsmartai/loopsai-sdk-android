@@ -2,11 +2,15 @@ package com.loopsai.chat
 
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.os.Bundle
 import android.view.View
+import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.loopsai.chat.internal.LoopsAIChatRegistry
 
 /**
@@ -38,8 +42,25 @@ class LoopsAIChatActivity : AppCompatActivity() {
             return
         }
         super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        val controller = WindowInsetsControllerCompat(window, window.decorView)
+        val isDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        controller.isAppearanceLightStatusBars = !isDark
+        controller.isAppearanceLightNavigationBars = !isDark
         setContentView(R.layout.activity_loopsai_chat)
         applySystemInsets(findViewById(R.id.fragmentContainer))
+
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                val fragment = supportFragmentManager.findFragmentById(R.id.fragmentContainer) as? LoopsAIChatFragment
+                if (fragment?.hasOpenWebOverlay == true) {
+                    fragment.closeOverlays()
+                } else {
+                    isEnabled = false
+                    onBackPressedDispatcher.onBackPressed()
+                }
+            }
+        })
 
         if (savedInstanceState != null) return
 
@@ -56,5 +77,6 @@ class LoopsAIChatActivity : AppCompatActivity() {
             target.setPadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, ime.bottom))
             WindowInsetsCompat.CONSUMED
         }
+        ViewCompat.requestApplyInsets(container)
     }
 }

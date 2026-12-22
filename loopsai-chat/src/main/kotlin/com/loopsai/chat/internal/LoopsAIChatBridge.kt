@@ -5,6 +5,11 @@ import android.os.Looper
 import android.webkit.WebView
 import com.loopsai.chat.LoopsAIChatConfig
 import com.loopsai.chat.LoopsAIChatContext
+import com.loopsai.chat.LoopsCartOperation
+import com.loopsai.chat.LoopsCartReason
+import com.loopsai.chat.LoopsCartRequest
+import com.loopsai.chat.LoopsCartResult
+import com.loopsai.chat.LoopsCartSnapshot
 import com.loopsai.chat.LoopsProductQuote
 import org.json.JSONArray
 import org.json.JSONObject
@@ -20,9 +25,14 @@ import org.json.JSONObject
  * Mirror of the iOS `LoopsAIChatBridge`.
  */
 internal class LoopsAIChatBridge(
-    private val config: LoopsAIChatConfig,
-    private val host: BridgeHost
+    private var config: LoopsAIChatConfig,
+    private val host: BridgeHost,
+    private val webView: WebView? = null
 ) {
+
+    fun updateConfig(config: LoopsAIChatConfig) {
+        this.config = config
+    }
 
     /**
      * The fragment implements this; the bridge stays transport-only. Mirrors the
@@ -40,9 +50,11 @@ internal class LoopsAIChatBridge(
         fun onConversationActive()
         fun onPersistSession(payload: JSONObject)
         fun onWebOverlayChanged(opened: Boolean)
+        fun onCartRequest(request: LoopsCartRequest)
+        fun onProductQuestionStatus(payload: JSONObject)
     }
 
-    private val mainHandler = Handler(Looper.getMainLooper())
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
 
     // MARK: - Inbound (web → native)
 
@@ -97,7 +109,39 @@ internal class LoopsAIChatBridge(
                 host.onWebOverlayChanged(action == LoopsAIBridgeProtocol.WebAction.OVERLAY_OPEN)
                 host.onMessageEvent(mapOf("action" to action.raw))
             }
+
+            LoopsAIBridgeProtocol.WebAction.CART_REQUEST ->
+                dispatchCartRequest(message)
+
+            LoopsAIBridgeProtocol.WebAction.PRODUCT_QUESTION_STATUS ->
+                host.onProductQuestionStatus(payload)
         }
+    }
+
+    private fun dispatchCartRequest(message: LoopsAIInboundMessage) {
+        val payload = message.payload
+        val requestId = message.requestId ?: payload.optString("requestId")
+        val operationRaw = payload.optString("operation")
+        val operation = if (operationRaw.isEmpty()) null else LoopsCartOperation.from(operationRaw)
+        if (operation == null) {
+            webView?.let {
+                sendCartResult(
+                    it,
+                    LoopsCartResult.failure(requestId, LoopsCartReason.UNKNOWN_ERROR),
+                    operationRaw.ifEmpty { null }
+                )
+            }
+            return
+        }
+        val quantity = if (payload.has("quantity")) payload.optInt("quantity") else null
+        host.onCartRequest(
+            LoopsCartRequest(
+                requestId = requestId,
+                operation = operation,
+                productCode = payload.optString("productCode").ifEmpty { null },
+                quantity = quantity
+            )
+        )
     }
 
     private fun parseQuote(payload: JSONObject): LoopsProductQuote? {
@@ -132,7 +176,7 @@ internal class LoopsAIChatBridge(
         inject(webView, envelope, onDelivered)
     }
 
-    fun sendInitConfig(webView: WebView) {
+    fun sendInitConfig(webView: WebView, hasCartHandler: Boolean = false) {
         // Merge any explicit flow-mode flag overrides; absent flags keep the
         // server-resolved agent config.
         val cfg = JSONObject().apply { put("alwaysShowCloseButton", false) }
@@ -157,12 +201,36 @@ internal class LoopsAIChatBridge(
         // (mirrors the web widget's designMode / developmentMode). Only sent when on.
         if (config.developmentMode) cfg.put("developmentMode", true)
         if (config.designMode) cfg.put("designMode", true)
-        send(webView, LoopsAIBridgeProtocol.NativeAction.INIT_CONFIG, JSONObject().put("config", cfg))
+        send(webView, LoopsAIBridgeProtocol.NativeAction.INIT_CONFIG, initConfigPayload(cfg, hasCartHandler))
     }
 
+    fun sendCartResult(webView: WebView, result: LoopsCartResult, operation: LoopsCartOperation) {
+        sendCartResult(webView, result, operation.raw)
+    }
+
+    fun sendCartResult(webView: WebView, result: LoopsCartResult, operationRaw: String?) {
+        val payload = JSONObject()
+            .put("requestId", result.requestId)
+            .put("success", result.success)
+        operationRaw?.let { payload.put("operation", it) }
+        result.reason?.let { payload.put("reason", it.raw) }
+        result.cart?.let { payload.put("cart", it.toJson()) }
+        send(webView, LoopsAIBridgeProtocol.NativeAction.CART_RESULT, payload, requestId = result.requestId)
+    }
+
+    fun sendCartUpdated(webView: WebView, snapshot: LoopsCartSnapshot) {
+        send(
+            webView,
+            LoopsAIBridgeProtocol.NativeAction.CART_UPDATED,
+            JSONObject().put("cart", snapshot.toJson())
+        )
+    }
+
+    internal fun initContextPayload(): JSONObject =
+        config.initialContext?.toPayload() ?: JSONObject()
+
     fun sendInitContext(webView: WebView) {
-        val payload = config.initialContext?.toPayload() ?: JSONObject()
-        send(webView, LoopsAIBridgeProtocol.NativeAction.INIT_CONTEXT, payload)
+        send(webView, LoopsAIBridgeProtocol.NativeAction.INIT_CONTEXT, initContextPayload())
     }
 
     fun sendUpdateContext(webView: WebView, context: LoopsAIChatContext) {
@@ -179,3 +247,8 @@ internal class LoopsAIChatBridge(
         mainHandler.post { webView.evaluateJavascript(js) { onDelivered?.invoke() } }
     }
 }
+
+internal fun initConfigPayload(config: JSONObject, hasCartHandler: Boolean): JSONObject =
+    JSONObject()
+        .put("config", config)
+        .put("hostCapabilities", if (hasCartHandler) JSONArray(listOf("cart")) else JSONArray())

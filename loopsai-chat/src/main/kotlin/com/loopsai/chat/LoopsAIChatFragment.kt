@@ -1,25 +1,39 @@
 package com.loopsai.chat
 
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.MutableContextWrapper
 import android.content.res.Configuration
 import android.net.Uri
 import androidx.browser.customtabs.CustomTabsIntent
+import android.os.Build
 import android.os.Bundle
 import android.view.LayoutInflater
+import android.webkit.PermissionRequest
+import android.webkit.WebView
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.ProgressBar
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.FragmentManager
 import androidx.lifecycle.Lifecycle
 import com.loopsai.chat.internal.LoopsAIBridgeProtocol
 import com.loopsai.chat.internal.LoopsAIChatRegistry
 import com.loopsai.chat.internal.LoopsChatEngine
+import com.loopsai.chat.internal.LoopsChatPresentationState
 import com.loopsai.chat.internal.LoopsChatWebViewPool
+import com.loopsai.chat.internal.LoopsWebMediaHelper
+import com.loopsai.chat.internal.LoopsWindowInsets
 import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * The chat container fragment — the Android analogue of the iOS
@@ -30,8 +44,15 @@ import org.json.JSONObject
 open class LoopsAIChatFragment : Fragment() {
 
     companion object {
-        internal fun newInstance(config: LoopsAIChatConfig, listener: LoopsAIChatListener?): LoopsAIChatFragment {
-            val token = LoopsAIChatRegistry.register(config, listener)
+        private const val STATE_INITIAL_SEARCH_CONSUMED = "loopsai_initial_search_consumed"
+        private const val LEGACY_STATE_INITIAL_SEARCH_DISPATCHED = "loopsai_initial_search_dispatched"
+
+        internal fun newInstance(
+            config: LoopsAIChatConfig,
+            listener: LoopsAIChatListener?,
+            cartHandler: LoopsAICartHandler? = null
+        ): LoopsAIChatFragment {
+            val token = LoopsAIChatRegistry.register(config, listener, cartHandler)
             return forToken(token)
         }
 
@@ -45,6 +66,17 @@ open class LoopsAIChatFragment : Fragment() {
         set(value) {
             field = value
             LoopsAIChatRegistry.setListener(token, value)
+        }
+
+    var cartHandler: LoopsAICartHandler? = null
+        set(value) {
+            val hadHandler = field != null
+            val hasHandler = value != null
+            field = value
+            LoopsAIChatRegistry.setCartHandler(token, value)
+            if (hadHandler != hasHandler && ::engine.isInitialized && engine.presenter === this && engine.isWebReady) {
+                engine.bridge.sendInitConfig(engine.webView, hasCartHandler = hasHandler)
+            }
         }
 
     /** Natively-owned anonymous session. */
@@ -65,8 +97,63 @@ open class LoopsAIChatFragment : Fragment() {
     private var startFreshOnNextLoad = false
 
     private var pendingSearch: Pair<String, Boolean>? = null
+    private var pendingProductQuestion: JSONObject? = null
+    private var pendingEntryPoint: String? = null
+    private var loadedEntryPointInUrl = false
+    private var entryPointConsumed = false
     private var reportedWidgetVisible: Boolean? = null
     private var isNotifyingReady = false
+    private var bootstrapInFlight = false
+    private var latestWindowInsets: WindowInsetsCompat? = null
+    private var pendingPermissionRequest: PermissionRequest? = null
+    private var pendingPermissionResources: List<String> = emptyList()
+
+    val hasOpenWebOverlay: Boolean
+        get() = ::engine.isInitialized && engine.webOverlayCount > 0
+
+    private val mediaPermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
+        val request = pendingPermissionRequest
+        val resources = pendingPermissionResources
+        pendingPermissionRequest = null
+        pendingPermissionResources = emptyList()
+        if (request == null) return@registerForActivityResult
+        val ctx = context
+        val grantedMap = LoopsWebMediaHelper.requiredAndroidPermissions(resources).associateWith { permission ->
+            results[permission] == true || (ctx != null && ContextCompat.checkSelfPermission(ctx, permission) == PackageManager.PERMISSION_GRANTED)
+        }
+        val grantable = LoopsWebMediaHelper.grantableResources(resources, grantedMap)
+        try {
+            if (grantable.isNotEmpty()) {
+                request.grant(grantable)
+            } else {
+                request.deny()
+            }
+        } catch (_: IllegalStateException) {
+        }
+    }
+
+    private val fileChooserLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val extracted = LoopsWebMediaHelper.extractPickerUris(result.resultCode, result.data)
+        val ctx = context
+        val safe = when {
+            extracted == null -> null
+            ctx == null -> null
+            else -> LoopsWebMediaHelper.filterSafePickerUris(
+                uris = extracted.toList(),
+                hostPackageName = ctx.packageName,
+                resolveProviderPackage = { authority ->
+                    try {
+                        ctx.packageManager.resolveContentProvider(authority, 0)?.packageName
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+            )
+        }
+        if (::engine.isInitialized) {
+            engine.deliverFileChooserResult(safe)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -78,11 +165,42 @@ open class LoopsAIChatFragment : Fragment() {
         }
         config = registeredConfig
         listener = listener ?: LoopsAIChatRegistry.listener(token)
+        cartHandler = cartHandler ?: LoopsAIChatRegistry.cartHandler(token)
         startFreshOnNextLoad = config.startFresh
-        if (pendingSearch == null) {
+        entryPointConsumed = entryPointConsumed ||
+            savedInstanceState?.getBoolean("loopsai_entry_point_consumed", false) == true
+        pendingEntryPoint = if (entryPointConsumed) {
+            null
+        } else {
+            savedInstanceState?.getString("loopsai_pending_entry_point") ?: config.normalizedEntryPoint
+        }
+        if (pendingSearch == null && pendingProductQuestion == null) {
             savedInstanceState?.getString("loopsai_pending_search_query")?.let {
                 pendingSearch = it to savedInstanceState.getBoolean("loopsai_pending_search_products_only", true)
             }
+        }
+        if (savedInstanceState?.getBoolean(STATE_INITIAL_SEARCH_CONSUMED, false) == true ||
+            savedInstanceState?.getBoolean(LEGACY_STATE_INITIAL_SEARCH_DISPATCHED, false) == true
+        ) {
+            presentationState.markInitialSearchConsumed()
+        }
+        if (pendingProductQuestion == null && pendingSearch == null) {
+            pendingProductQuestion = if (savedInstanceState == null) {
+                config.productQuestion
+                    ?.bridgePayload(java.util.UUID.randomUUID().toString())
+            } else {
+                savedInstanceState
+                    .getString("loopsai_pending_product_question")
+                    ?.let { runCatching { JSONObject(it) }.getOrNull() }
+            }
+        }
+        if (pendingProductQuestion != null) {
+            presentationState.markInitialSearchConsumed()
+        }
+        if (pendingSearch != null) {
+            pendingEntryPoint = null
+            entryPointConsumed = true
+            presentationState.markInitialSearchConsumed()
         }
     }
 
@@ -104,15 +222,21 @@ open class LoopsAIChatFragment : Fragment() {
         closeButton = view.findViewById(R.id.closeButton)
         closeButtonDim = view.findViewById(R.id.closeButtonDim)
 
+        applySystemInsets(view)
+
         acquireEngine()
         sessionStore = engine.sessionStore
         engine.presenter = this
         attachWebView(view as ViewGroup)
 
+        pendingProductQuestion?.optString("intentId")
+            ?.takeIf { it.isNotEmpty() && it == engine.lastProductQuestionAckId }
+            ?.let { pendingProductQuestion = null }
+
         setupCloseButton()
         setupRetryButton(view)
 
-        if (reusedWarmEngine && !config.startFresh) {
+        if (reusedWarmEngine && !config.startFresh && pendingProductQuestion == null) {
             // Warm path: the runtime is already loaded + ready — reattach with no
             // network, no reload, no JS re-execution. Instant reopen.
             resumeWarmEngine()
@@ -137,11 +261,63 @@ open class LoopsAIChatFragment : Fragment() {
         }
     }
 
+
+    private fun applySystemInsets(view: View) {
+        ViewCompat.setOnApplyWindowInsetsListener(view) { target, insets ->
+            latestWindowInsets = insets
+            applyResolvedInsets(target, insets)
+            WindowInsetsCompat.CONSUMED
+        }
+        view.addOnLayoutChangeListener { target, _, _, _, _, _, _, _, _ ->
+            applyResolvedInsets(target, latestWindowInsets ?: ViewCompat.getRootWindowInsets(target))
+        }
+        if (view.isAttachedToWindow) {
+            ViewCompat.requestApplyInsets(view)
+        } else {
+            view.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) {
+                    ViewCompat.requestApplyInsets(v)
+                    v.removeOnAttachStateChangeListener(this)
+                }
+
+                override fun onViewDetachedFromWindow(v: View) = Unit
+            })
+        }
+    }
+
+    private fun applyResolvedInsets(view: View, insets: WindowInsetsCompat?) {
+        val resolved = insets ?: return
+        val bars = resolved.getInsets(
+            WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+        )
+        val ime = resolved.getInsets(WindowInsetsCompat.Type.ime())
+        val (leftOffset, topOffset) = LoopsWindowInsets.layoutOffsetInRoot(view)
+        val padding = LoopsWindowInsets.computeOverlapPadding(
+            leftOffset,
+            topOffset,
+            view.width,
+            view.height,
+            view.rootView?.width ?: 0,
+            view.rootView?.height ?: 0,
+            bars.left,
+            bars.top,
+            bars.right,
+            bars.bottom,
+            ime.bottom
+        )
+        if (view.paddingLeft != padding.left || view.paddingTop != padding.top ||
+            view.paddingRight != padding.right || view.paddingBottom != padding.bottom
+        ) {
+            view.setPadding(padding.left, padding.top, padding.right, padding.bottom)
+        }
+    }
+
     private fun acquireEngine() {
         val key = config.webCacheKey
         val warm = if (config.keepAliveEnabled) LoopsChatWebViewPool.borrow(key) else null
         if (warm != null) {
             engine = warm
+            engine.updateConfig(config)
             reusedWarmEngine = true
         } else {
             val webView = LoopsChatEngine.makeWebView(requireContext().applicationContext)
@@ -183,8 +359,10 @@ open class LoopsAIChatFragment : Fragment() {
      * if bootstrap fails — the web runtime can still self-bootstrap.
      */
     private fun bootstrapSessionThenLoad() {
+        bootstrapInFlight = true
         val bootstrapper = LoopsSessionBootstrapper(config.baseUrl, sessionStore)
         bootstrapper.bootstrap(config.agentId) { outcome ->
+            bootstrapInFlight = false
             view?.post {
                 if (!isAdded) return@post
                 if (outcome is LoopsSessionBootstrapper.Outcome.Failure) {
@@ -197,53 +375,131 @@ open class LoopsAIChatFragment : Fragment() {
 
     private fun loadChat() {
         reportedWidgetVisible = null
+        cancelPendingReveal()
+        val productQuestionOpen = pendingProductQuestion != null
+        val fresh = startFreshOnNextLoad || productQuestionOpen
+        startFreshOnNextLoad = false
+        val includeInitialSearch = presentationState.shouldIncludeInitialSearchInUrl(
+            initialSearchQuery = config.initialSearchQuery,
+            hasPendingProductQuestion = productQuestionOpen,
+            hasPendingSearch = pendingSearch != null
+        )
+        presentationState.beginLoad(includesInitialSearchInUrl = includeInitialSearch)
         errorView?.visibility = View.GONE
         progressBar?.visibility = View.VISIBLE
+        engine.webView.animate().cancel()
         engine.webView.alpha = 0f
+        closeButton?.animate()?.cancel()
         closeButton?.alpha = 0f
         closeButton?.visibility = View.GONE
         closeButtonDim?.alpha = 0f
-        // `startFreshOnNextLoad` is one-shot: consume it so a later reload (e.g.
-        // retry) resumes normally once the new conversation has been persisted.
-        val fresh = startFreshOnNextLoad
-        startFreshOnNextLoad = false
+        loadedEntryPointInUrl = pendingEntryPoint != null && !productQuestionOpen
         val url = config.chatUrl(
             anonUserId = sessionStore.anonUserId,
             conversationId = if (fresh) null else sessionStore.conversationId(config.agentId),
-            fresh = fresh
+            fresh = fresh,
+            openIntent = if (productQuestionOpen) "product_question" else pendingEntryPoint,
+            includeInitialSearch = includeInitialSearch
         )
         engine.load(url)
     }
 
     private fun resumeWarmEngine() {
-        // borrow() only hands out ready engines, so fire the ready path directly.
+        cancelPendingReveal()
+        presentationState.beginWarmResume()
+        engine.bridge.sendInitConfig(engine.webView, hasCartHandler = cartHandler != null)
+        if (pendingSearch == null) {
+            presentationState.consumeInitialSearchForBridge(config.initialSearchQuery)?.let { initialQuery ->
+                engine.bridge.send(
+                    engine.webView,
+                    LoopsAIBridgeProtocol.NativeAction.SEARCH_ESCALATION,
+                    JSONObject().put("query", initialQuery).put("isOnlySearchProducts", config.initialSearchProductsOnly)
+                )
+            }
+        }
         onEngineReady()
     }
 
-    private fun revealContent() {
+    private val presentationState = LoopsChatPresentationState()
+    private var pendingRevealRunnable: Runnable? = null
+
+    private fun cancelPendingReveal() {
+        val runnable = pendingRevealRunnable ?: return
+        pendingRevealRunnable = null
+        if (::engine.isInitialized) {
+            engine.webView.removeCallbacks(runnable)
+        }
+    }
+
+    private fun revealContent(expectedGeneration: Long = presentationState.loadGeneration) {
+        if (!presentationState.tryReveal(expectedGeneration)) return
+        cancelPendingReveal()
         progressBar?.visibility = View.GONE
+        engine.webView.animate().cancel()
         engine.webView.animate().alpha(1f).setDuration(250).start()
         if (config.showCloseButton) {
             closeButton?.visibility = View.VISIBLE
+            closeButton?.animate()?.cancel()
             closeButton?.animate()?.alpha(1f)?.setDuration(250)?.start()
         }
         onWebOverlayStateChanged()
     }
 
-    // MARK: - Engine callbacks (web → native, UI-facing)
-
     internal fun onEngineLoadStarted() {
         reportedWidgetVisible = null
     }
 
+    private fun markEntryActionDispatch() {
+        if (isNotifyingReady) presentationState.markEntryActionDispatched()
+    }
+
+    private fun deferRevealAfterEntryAction(generation: Long) {
+        val targetView = view ?: return
+        cancelPendingReveal()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            engine.webView.postVisualStateCallback(
+                System.nanoTime(),
+                object : WebView.VisualStateCallback() {
+                    override fun onComplete(requestId: Long) {
+                        if (isAdded && view === targetView) {
+                            revealContent(generation)
+                        }
+                    }
+                }
+            )
+        }
+        val fallback = Runnable {
+            pendingRevealRunnable = null
+            if (isAdded && view === targetView) {
+                revealContent(generation)
+            }
+        }
+        pendingRevealRunnable = fallback
+        engine.webView.postDelayed(fallback, 250)
+    }
+
     internal fun onEngineReady() {
-        revealContent()
+        val generation = presentationState.loadGeneration
+        presentationState.onLoadSucceeded()
+        var dispatched = false
         pendingSearch?.let { (query, productsOnly) ->
             pendingSearch = null
+            pendingEntryPoint = null
+            loadedEntryPointInUrl = false
+            entryPointConsumed = true
+            presentationState.markInitialSearchConsumed()
             engine.bridge.send(
                 engine.webView,
                 LoopsAIBridgeProtocol.NativeAction.SEARCH_ESCALATION,
                 JSONObject().put("query", query).put("isOnlySearchProducts", productsOnly)
+            )
+            dispatched = true
+        }
+        pendingProductQuestion?.let { intent ->
+            engine.bridge.send(
+                engine.webView,
+                LoopsAIBridgeProtocol.NativeAction.SEND_PRODUCT_QUESTION,
+                intent
             )
         }
         isNotifyingReady = true
@@ -252,13 +508,22 @@ open class LoopsAIChatFragment : Fragment() {
         } finally {
             isNotifyingReady = false
         }
+        if (presentationState.consumeDispatchedEntryAction()) dispatched = true
+        if (presentationState.loadGeneration != generation) return
+        if (dispatched) {
+            deferRevealAfterEntryAction(generation)
+        } else {
+            revealContent(generation)
+        }
         if (engine.presenter === this && view != null && !isRemoving && activity?.isFinishing != true) {
             sendWidgetVisibility(!isHidden)
         }
     }
 
     internal fun onEnginePageVisible() {
-        revealContent()
+        val generation = presentationState.loadGeneration
+        presentationState.onLoadSucceeded()
+        revealContent(generation)
     }
 
     internal fun onWebOverlayStateChanged() {
@@ -270,6 +535,8 @@ open class LoopsAIChatFragment : Fragment() {
     }
 
     internal fun onEngineLoadError(description: String) {
+        presentationState.onLoadError()
+        cancelPendingReveal()
         progressBar?.visibility = View.GONE
         errorView?.visibility = View.VISIBLE
         listener?.onError(this, LoopsError.Load(description))
@@ -287,6 +554,7 @@ open class LoopsAIChatFragment : Fragment() {
     }
 
     fun startVirtualTryOn(product: Map<String, String>) {
+        markEntryActionDispatch()
         sendIfReady(LoopsAIBridgeProtocol.NativeAction.START_VIRTUAL_TRY_ON, JSONObject().put("product", JSONObject(product)))
     }
 
@@ -303,6 +571,7 @@ open class LoopsAIChatFragment : Fragment() {
      * @param product product context; must include `productCode` (or `code`).
      */
     fun quoteProduct(product: Map<String, String>) {
+        markEntryActionDispatch()
         sendIfReady(LoopsAIBridgeProtocol.NativeAction.QUOTE_PRODUCT, JSONObject().put("product", JSONObject(product)))
     }
 
@@ -316,6 +585,7 @@ open class LoopsAIChatFragment : Fragment() {
     }
 
     fun suggestSize() {
+        markEntryActionDispatch()
         sendIfReady(LoopsAIBridgeProtocol.NativeAction.SUGGEST_SIZE)
     }
 
@@ -325,14 +595,43 @@ open class LoopsAIChatFragment : Fragment() {
      */
     @JvmOverloads
     fun openWithSearch(query: String, productsOnly: Boolean = true) {
+        pendingProductQuestion = null
+        pendingEntryPoint = null
+        loadedEntryPointInUrl = false
+        entryPointConsumed = true
+        presentationState.markInitialSearchConsumed()
         if (!::engine.isInitialized || view == null || engine.presenter !== this || !engine.isWebReady) {
             pendingSearch = query to productsOnly
             return
         }
+        markEntryActionDispatch()
         sendIfReady(
             LoopsAIBridgeProtocol.NativeAction.SEARCH_ESCALATION,
             JSONObject().put("query", query).put("isOnlySearchProducts", productsOnly)
         )
+    }
+
+    fun askProductQuestion(
+        question: String,
+        product: Map<String, String>,
+        source: LoopsProductQuestionSource = LoopsProductQuestionSource.PRESET
+    ) {
+        val payload = LoopsProductQuestion(question, product, source)
+            .bridgePayload(java.util.UUID.randomUUID().toString()) ?: return
+        pendingProductQuestion = payload
+        pendingSearch = null
+        presentationState.markInitialSearchConsumed()
+        if (!::engine.isInitialized || view == null || engine.presenter !== this) return
+        sessionStore.setConversationId(null, config.agentId)
+        engine.isWebReady = false
+        if (!bootstrapInFlight) loadChat()
+    }
+
+    internal fun didReceiveProductQuestionStatus(payload: JSONObject) {
+        val intentId = payload.optString("intentId")
+        if (intentId.isNotEmpty() && intentId == pendingProductQuestion?.optString("intentId")) {
+            pendingProductQuestion = null
+        }
     }
 
     /**
@@ -375,6 +674,8 @@ open class LoopsAIChatFragment : Fragment() {
      */
     fun startNewConversation() {
         if (isOrphaned) return
+        pendingProductQuestion = null
+        presentationState.markInitialSearchConsumed()
         sessionStore.setConversationId(null, config.agentId)
         startFreshOnNextLoad = true
         engine.isWebReady = false
@@ -424,10 +725,95 @@ open class LoopsAIChatFragment : Fragment() {
         if (!::engine.isInitialized || view == null || engine.presenter !== this || !engine.isWebReady) return
         if (reportedWidgetVisible == visible) return
         reportedWidgetVisible = visible
-        sendIfReady(
-            LoopsAIBridgeProtocol.NativeAction.WIDGET_VISIBILITY,
-            JSONObject().put("visible", visible)
-        )
+        val payload = JSONObject().put("visible", visible)
+        if (visible && pendingEntryPoint != null) {
+            if (!loadedEntryPointInUrl) {
+                payload.put("openSource", pendingEntryPoint)
+            }
+            pendingEntryPoint = null
+            loadedEntryPointInUrl = false
+            entryPointConsumed = true
+        }
+        sendIfReady(LoopsAIBridgeProtocol.NativeAction.WIDGET_VISIBILITY, payload)
+    }
+
+    internal fun onCartRequest(request: LoopsCartRequest) {
+        val handler = cartHandler
+        if (handler == null) {
+            engine.bridge.sendCartResult(
+                engine.webView,
+                LoopsCartResult.failure(request.requestId, LoopsCartReason.NOT_SUPPORTED),
+                request.operation
+            )
+            return
+        }
+        val replied = AtomicBoolean(false)
+        handler.onCartRequest(request) { result ->
+            if (replied.compareAndSet(false, true)) {
+                engine.bridge.sendCartResult(engine.webView, result, request.operation)
+            }
+        }
+    }
+
+    fun notifyCartUpdated(snapshot: LoopsCartSnapshot) {
+        if (!::engine.isInitialized || !engine.isWebReady) return
+        engine.bridge.sendCartUpdated(engine.webView, snapshot)
+    }
+
+    internal fun closeDefault() {
+        activity?.onBackPressedDispatcher?.onBackPressed()
+    }
+
+    internal fun onWebPermissionRequest(request: PermissionRequest) {
+        val supported = LoopsWebMediaHelper.filterSupportedMediaResources(request.resources)
+        if (supported.isEmpty()) {
+            request.deny()
+            return
+        }
+        val ctx = context ?: run {
+            request.deny()
+            return
+        }
+        val required = LoopsWebMediaHelper.requiredAndroidPermissions(supported)
+        val missing = required.filter { ContextCompat.checkSelfPermission(ctx, it) != PackageManager.PERMISSION_GRANTED }
+        if (missing.isEmpty()) {
+            request.grant(supported.toTypedArray())
+            return
+        }
+        try {
+            pendingPermissionRequest?.deny()
+        } catch (_: Exception) {
+        }
+        pendingPermissionRequest = request
+        pendingPermissionResources = supported
+        mediaPermissionLauncher.launch(missing.toTypedArray())
+    }
+
+    internal fun onShowFileChooser(
+        filePathCallback: ValueCallback<Array<Uri>>,
+        fileChooserParams: WebChromeClient.FileChooserParams?
+    ): Boolean {
+        if (::engine.isInitialized) {
+            engine.setPendingFilePathCallback(filePathCallback)
+        }
+        val (primaryMime, extraMimes) = LoopsWebMediaHelper.resolveMimeConfig(fileChooserParams?.acceptTypes)
+        val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = primaryMime
+            extraMimes?.let { putExtra(Intent.EXTRA_MIME_TYPES, it) }
+            if (fileChooserParams?.mode == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE) {
+                putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            }
+        }
+        return try {
+            fileChooserLauncher.launch(Intent.createChooser(intent, null))
+            true
+        } catch (_: Exception) {
+            if (::engine.isInitialized) {
+                engine.cancelPendingFileChooser()
+            }
+            false
+        }
     }
 
     internal fun openExternalUrl(url: String) {
@@ -458,9 +844,17 @@ open class LoopsAIChatFragment : Fragment() {
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("loopsai_entry_point_consumed", entryPointConsumed)
+        pendingEntryPoint?.let { outState.putString("loopsai_pending_entry_point", it) }
         pendingSearch?.let { (query, productsOnly) ->
             outState.putString("loopsai_pending_search_query", query)
             outState.putBoolean("loopsai_pending_search_products_only", productsOnly)
+        }
+        if (presentationState.initialSearchConsumed) {
+            outState.putBoolean(STATE_INITIAL_SEARCH_CONSUMED, true)
+        }
+        pendingProductQuestion?.let {
+            outState.putString("loopsai_pending_product_question", it.toString())
         }
         super.onSaveInstanceState(outState)
     }
@@ -486,6 +880,15 @@ open class LoopsAIChatFragment : Fragment() {
     }
 
     override fun onDestroyView() {
+        try {
+            pendingPermissionRequest?.deny()
+        } catch (_: Exception) {
+        }
+        pendingPermissionRequest = null
+        pendingPermissionResources = emptyList()
+        if (::engine.isInitialized && activity?.isChangingConfigurations != true) {
+            engine.cancelPendingFileChooser()
+        }
         if (::engine.isInitialized && engine.presenter === this) {
             // Cold mode disposes the engine outright. With keep-alive on, the engine
             // normally stays warm in the pool for an instant reopen — but if it was
@@ -514,7 +917,11 @@ open class LoopsAIChatFragment : Fragment() {
                 requireContext().applicationContext
             engine.presenter = null
         }
+        cancelPendingReveal()
         reportedWidgetVisible = null
+        presentationState.onDestroyView()
+        view?.let { ViewCompat.setOnApplyWindowInsetsListener(it, null) }
+        latestWindowInsets = null
         progressBar = null
         errorView = null
         closeButton = null

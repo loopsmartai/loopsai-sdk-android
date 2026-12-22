@@ -4,7 +4,9 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.MutableContextWrapper
 import android.os.Message
+import android.net.Uri
 import android.webkit.PermissionRequest
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -13,6 +15,9 @@ import android.webkit.WebViewClient
 import com.loopsai.chat.BuildConfig
 import com.loopsai.chat.LoopsAIChatConfig
 import com.loopsai.chat.LoopsAIChatFragment
+import com.loopsai.chat.LoopsCartReason
+import com.loopsai.chat.LoopsCartRequest
+import com.loopsai.chat.LoopsCartResult
 import com.loopsai.chat.LoopsAnalyticsContext
 import com.loopsai.chat.LoopsAnalyticsDispatcher
 import com.loopsai.chat.LoopsAnalyticsEvent
@@ -37,12 +42,21 @@ import java.lang.ref.WeakReference
  */
 internal class LoopsChatEngine(
     val webView: WebView,
-    val config: LoopsAIChatConfig,
+    config: LoopsAIChatConfig,
     val sessionStore: LoopsSessionStore
 ) : LoopsAIChatBridge.BridgeHost {
 
-    val bridge = LoopsAIChatBridge(config, this)
-    private val analyticsDispatcher: LoopsAnalyticsDispatcher = config.analytics.makeDispatcher()
+    var config: LoopsAIChatConfig = config
+        private set
+
+    val bridge = LoopsAIChatBridge(config, this, webView)
+    private var analyticsDispatcher: LoopsAnalyticsDispatcher = config.analytics.makeDispatcher()
+
+    fun updateConfig(newConfig: LoopsAIChatConfig) {
+        config = newConfig
+        analyticsDispatcher = newConfig.analytics.makeDispatcher()
+        bridge.updateConfig(newConfig)
+    }
 
     var isWebReady = false
         set(value) {
@@ -52,6 +66,7 @@ internal class LoopsChatEngine(
                 presenter?.onEngineLoadStarted()
             }
         }
+    var lastProductQuestionAckId: String? = null
     private var didSendInit = false
     var loadedUrl: String? = null
     private var usesJsInterface = false
@@ -129,15 +144,33 @@ internal class LoopsChatEngine(
         // needs RECORD_AUDIO. Origin-gated so it is safe regardless of which flows
         // the server enables.
         webView.webChromeClient = object : WebChromeClient() {
+            override fun getDefaultVideoPoster(): android.graphics.Bitmap {
+                return android.graphics.Bitmap.createBitmap(1, 1, android.graphics.Bitmap.Config.ARGB_8888)
+            }
             override fun onPermissionRequest(request: PermissionRequest?) {
                 request ?: return
-                val originHost = request.origin?.host
-                val allowed = originHost != null && config.allowedHosts.contains(originHost)
-                if (allowed && request.resources.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE)) {
-                    request.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
-                } else {
-                    request.deny()
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    val originHost = request.origin?.host
+                    val allowed = originHost != null && config.allowedHosts.contains(originHost)
+                    val fragment = presenter
+                    if (!allowed || fragment == null) {
+                        try {
+                            request.deny()
+                        } catch (_: Exception) {
+                        }
+                        return@post
+                    }
+                    fragment.onWebPermissionRequest(request)
                 }
+            }
+
+            override fun onShowFileChooser(
+                webView: WebView?,
+                filePathCallback: android.webkit.ValueCallback<Array<android.net.Uri>>?,
+                fileChooserParams: FileChooserParams?
+            ): Boolean {
+                val callback = filePathCallback ?: return false
+                return presenter?.onShowFileChooser(callback, fileChooserParams) ?: false
             }
 
             override fun onCreateWindow(
@@ -164,7 +197,13 @@ internal class LoopsChatEngine(
     }
 
     private fun routeOutboundUrl(url: String) {
-        presenter?.let { it.listener?.onOpenUrlRequested(it, url) }
+        val fragment = presenter ?: return
+        val hostListener = fragment.listener
+        if (hostListener != null) {
+            hostListener.onOpenUrlRequested(fragment, url)
+        } else {
+            fragment.openExternalUrl(url)
+        }
     }
 
     fun load(url: String) {
@@ -173,7 +212,25 @@ internal class LoopsChatEngine(
         webView.loadUrl(url)
     }
 
+    private val fileChooserCallbacks = LoopsFileChooserCallbackHolder()
+
+    fun setPendingFilePathCallback(callback: ValueCallback<Array<Uri>>?) {
+        fileChooserCallbacks.set(callback)
+    }
+
+    fun deliverFileChooserResult(uris: Array<Uri>?) {
+        fileChooserCallbacks.deliver(uris)
+    }
+
+    fun cancelPendingFileChooser() {
+        fileChooserCallbacks.cancel()
+    }
+
+    val hasPendingFileChooser: Boolean
+        get() = fileChooserCallbacks.isPending
+
     fun teardown() {
+        cancelPendingFileChooser()
         if (usesJsInterface) JavaScriptInterfaceBridge.detach(webView)
         (webView.parent as? android.view.ViewGroup)?.removeView(webView)
         webView.stopLoading()
@@ -187,7 +244,7 @@ internal class LoopsChatEngine(
         isWebReady = true
         if (!didSendInit) {
             didSendInit = true
-            bridge.sendInitConfig(webView)
+            bridge.sendInitConfig(webView, hasCartHandler = presenter?.cartHandler != null)
             bridge.sendInitContext(webView)
         }
         presenter?.onEngineReady()
@@ -210,7 +267,13 @@ internal class LoopsChatEngine(
     }
 
     override fun onCloseRequested() {
-        presenter?.let { it.listener?.onCloseRequested(it) }
+        val fragment = presenter ?: return
+        val hostListener = fragment.listener
+        if (hostListener != null) {
+            hostListener.onCloseRequested(fragment)
+        } else {
+            fragment.closeDefault()
+        }
     }
 
     override fun onOpenUrlRequested(url: String) {
@@ -235,6 +298,25 @@ internal class LoopsChatEngine(
 
     override fun onConversationActive() {
         presenter?.let { it.listener?.onConversationActive(it) }
+    }
+
+    override fun onCartRequest(request: LoopsCartRequest) {
+        val fragment = presenter
+        if (fragment == null) {
+            bridge.sendCartResult(
+                webView,
+                LoopsCartResult.failure(request.requestId, LoopsCartReason.NOT_SUPPORTED),
+                request.operation
+            )
+            return
+        }
+        fragment.onCartRequest(request)
+    }
+
+    override fun onProductQuestionStatus(payload: JSONObject) {
+        payload.optString("intentId").takeIf { it.isNotEmpty() }
+            ?.let { lastProductQuestionAckId = it }
+        presenter?.didReceiveProductQuestionStatus(payload)
     }
 
     override fun onWebOverlayChanged(opened: Boolean) {
