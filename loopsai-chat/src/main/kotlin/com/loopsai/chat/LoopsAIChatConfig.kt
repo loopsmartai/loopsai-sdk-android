@@ -28,8 +28,22 @@ data class LoopsAIChatConfig(
     val headerLayout: LoopsHeaderLayout? = null,
     val widgetVersion: String? = null,
     val previewToken: String? = null,
-    val agentVersion: String? = null
+    val agentVersion: String? = null,
+    val productQuestion: LoopsProductQuestion? = null,
+    val entryPoint: String? = null,
+    val initialSearchQuery: String? = null,
+    val initialSearchProductsOnly: Boolean = true
 ) {
+    private companion object {
+        val ENTRY_POINT_PATTERN = Regex("^[a-z0-9][a-z0-9_-]{0,63}$")
+        val RESERVED_OPEN_SOURCES = setOf(
+            "bubble", "search_escalation", "product_page", "product_view",
+            "quick_question", "pdp_question", "product_question", "suggest_size",
+            "size_guide", "sidebar_deep_link", "bottom_bar_deep_link",
+            "bubble_deep_link", "deep_link"
+        )
+    }
+
     /**
      * Pool key for the warm WebView engine. One running runtime per agent +
      * environment + locale + header settings, so reopening the same chat reuses it.
@@ -45,6 +59,13 @@ data class LoopsAIChatConfig(
 
     internal val normalizedAgentVersion: String?
         get() = agentVersion?.trim()?.takeIf { it.isNotEmpty() }
+
+    internal val normalizedEntryPoint: String?
+        get() = entryPoint?.trim()?.lowercase()?.takeIf {
+            ENTRY_POINT_PATTERN.matches(it) &&
+                it !in RESERVED_OPEN_SOURCES &&
+                !it.endsWith("_deep_link")
+        }
 
     private val headerCacheKey: String
         get() {
@@ -105,7 +126,13 @@ data class LoopsAIChatConfig(
      * Built with pure-JVM string assembly (no `android.net.Uri`) so it is
      * unit-testable without Robolectric, mirroring iOS's pure `URLComponents`.
      */
-    internal fun chatUrl(anonUserId: String?, conversationId: String?, fresh: Boolean = false): String {
+    internal fun chatUrl(
+        anonUserId: String?,
+        conversationId: String?,
+        fresh: Boolean = false,
+        openIntent: String? = null,
+        includeInitialSearch: Boolean = true
+    ): String {
         val base = baseUrl.trimEnd('/')
         val query = buildList {
             add("embedded" to "true")
@@ -116,6 +143,7 @@ data class LoopsAIChatConfig(
             anonUserId?.let { add("_lsuid" to it) }
             if (!fresh) conversationId?.let { add("_lscid" to it) }
             if (fresh) add("fresh" to "true")
+            openIntent?.let { add("openIntent" to it) }
             normalizedLocale?.let { add("locale" to it) }
             normalizedWidgetVersion?.let { wv ->
                 add("wv" to wv)
@@ -123,6 +151,13 @@ data class LoopsAIChatConfig(
             }
             normalizedAgentVersion?.let { add("av" to it) }
             if (developmentMode) add("dev" to "1")
+            if (includeInitialSearch) {
+                initialSearchQuery?.trim()?.takeIf { it.isNotEmpty() }?.let { query ->
+                    add("initialSearch" to query)
+                    add("searchProductsOnly" to initialSearchProductsOnly.toString())
+                    add("suppressWelcome" to "true")
+                }
+            }
         }.joinToString("&") { (k, v) ->
             "${encode(k)}=${encode(v)}"
         }

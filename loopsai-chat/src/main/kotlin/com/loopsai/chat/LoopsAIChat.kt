@@ -26,16 +26,25 @@ object LoopsAIChat {
     /** Present the chat full-screen in its own activity. */
     @JvmStatic
     @JvmOverloads
-    fun openAsActivity(context: Context, config: LoopsAIChatConfig, listener: LoopsAIChatListener? = null) {
-        val token = LoopsAIChatRegistry.register(config, listener)
+    fun openAsActivity(
+        context: Context,
+        config: LoopsAIChatConfig,
+        listener: LoopsAIChatListener? = null,
+        cartHandler: LoopsAICartHandler? = null
+    ) {
+        val token = LoopsAIChatRegistry.register(config, listener, cartHandler)
         LoopsAIChatActivity.start(context, token)
     }
 
     /** Create the chat fragment for the host to add to its own transaction. */
     @JvmStatic
     @JvmOverloads
-    fun newFragment(config: LoopsAIChatConfig, listener: LoopsAIChatListener? = null): LoopsAIChatFragment =
-        LoopsAIChatFragment.newInstance(config, listener)
+    fun newFragment(
+        config: LoopsAIChatConfig,
+        listener: LoopsAIChatListener? = null,
+        cartHandler: LoopsAICartHandler? = null
+    ): LoopsAIChatFragment =
+        LoopsAIChatFragment.newInstance(config, listener, cartHandler)
 
     /** Add the chat fragment to a container view (embedded / sheet shells). */
     @JvmStatic
@@ -45,9 +54,10 @@ object LoopsAIChat {
         containerId: Int,
         config: LoopsAIChatConfig,
         listener: LoopsAIChatListener? = null,
-        tag: String? = "loopsai_chat"
+        tag: String? = "loopsai_chat",
+        cartHandler: LoopsAICartHandler? = null
     ): LoopsAIChatFragment {
-        val fragment = newFragment(config, listener)
+        val fragment = newFragment(config, listener, cartHandler)
         @Suppress("DEPRECATION")
         fragmentManager.beginTransaction()
             .replace(containerId, fragment, tag)
@@ -91,6 +101,29 @@ object LoopsAIChat {
                 }
             }
             Handler(Looper.getMainLooper()).post { completion(available) }
+        }
+    }
+
+    @JvmStatic
+    @JvmOverloads
+    fun fetchProductQuestions(
+        agentId: String,
+        productCode: String? = null,
+        productUrl: String? = null,
+        locale: String? = null,
+        environment: LoopsEnvironment = LoopsEnvironment.Production,
+        completion: (LoopsProductQuestionsResult) -> Unit
+    ) {
+        val url = LoopsProductQuestionsEndpoint.buildUrl(agentId, productCode, productUrl, locale, environment)
+        if (url == null) {
+            Handler(Looper.getMainLooper()).post {
+                completion(LoopsProductQuestionsResult(emptyList(), null))
+            }
+            return
+        }
+        LoopsHttp.get(url, timeoutMs = LoopsProductQuestionsEndpoint.REQUEST_TIMEOUT_MS) { response ->
+            val result = LoopsProductQuestionsEndpoint.parse(response.status, response.body)
+            Handler(Looper.getMainLooper()).post { completion(result) }
         }
     }
 

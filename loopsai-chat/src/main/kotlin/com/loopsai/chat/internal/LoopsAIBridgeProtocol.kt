@@ -41,7 +41,9 @@ internal object LoopsAIBridgeProtocol {
         NEW_CHAT_STARTED("newChatStarted"),
         PERSIST_SESSION("persistSession"),
         OVERLAY_OPEN("overlayOpen"),
-        OVERLAY_CLOSED("overlayClosed");
+        OVERLAY_CLOSED("overlayClosed"),
+        CART_REQUEST("cartRequest"),
+        PRODUCT_QUESTION_STATUS("productQuestionStatus");  // ACK for a sendProductQuestion intent
 
         companion object {
             private val byRaw = entries.associateBy { it.raw }
@@ -67,7 +69,10 @@ internal object LoopsAIBridgeProtocol {
         CLEAR_PRODUCT_QUOTE("clearProductQuote"),    // clear the active quote chip
         CLOSE_OVERLAYS("closeOverlays"),             // dispatch loopsai:close-overlays in the runtime
         MOBILE_STATE_CHANGE("mobileStateChange"),    // rotation / size change → re-evaluate layout
-        WIDGET_VISIBILITY("widgetVisibility");       // host-driven shown/hidden state for analytics
+        WIDGET_VISIBILITY("widgetVisibility"),       // host-driven shown/hidden state for analytics
+        CART_RESULT("cartResult"),
+        CART_UPDATED("cartUpdated"),
+        SEND_PRODUCT_QUESTION("sendProductQuestion"); // PDP quick-question intent (preset or custom)
     }
 }
 

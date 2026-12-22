@@ -5,11 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.5.0] - 2026-12-22
+
+### Added — native cart bridge & media/navigation polish
+
+- **Native cart bridge (`LoopsAICartHandler`)**: attach a `cartHandler` via `LoopsAIChat.newFragment`, `LoopsAIChat.open`, `LoopsAIChat.openAsActivity`, `LoopsAIChatView`, or `LoopsAIChatFragment.cartHandler`, and push external native cart changes with `notifyCartUpdated(snapshot)`. Requires the Loops AI web chat runtime with mobile SDK cart support; older web runtimes safely ignore the capability.
+- **Overlay-aware Back & media picker**: `LoopsAIChatFragment.hasOpenWebOverlay` pairs with `closeOverlays()` for host back navigation (`LoopsAIChatActivity` handles it automatically). WebView `<input type="file">` opens a filtered native picker (blocking host-owned private `ContentProvider` URIs) and `onPermissionRequest` bridges Android runtime permissions for camera/microphone capture.
+- **Host manifest note**: the SDK manifest intentionally does not auto-merge `CAMERA`, `RECORD_AUDIO`, or `MODIFY_AUDIO_SETTINGS`. Host apps enabling VTO camera or voice capture must declare those permissions in their own `AndroidManifest.xml`.
 
 ### Changed
 
-- **`openWithSearch(query, productsOnly)` now defaults `productsOnly` to `true`** to match iOS and the web embed so AI search returns product results by default.
+- **`openWithSearch(query, productsOnly)` now defaults `productsOnly` to `true`** to match iOS (`v1.0.0+`) and the web embed so AI search returns product results by default. **Migration note:** callers that omitted `productsOnly` and relied on conversational escalation must now pass `productsOnly = false` explicitly.
+- **`LoopsAIChatConfig` constructor surface (Kotlin/Java compatibility note):** new optional parameters (`productQuestion`, `entryPoint`, `initialSearchQuery`, `initialSearchProductsOnly`, `suppressWelcome`, `closeButtonSlotWidthDp`, `headerLayout`, `widgetVersion`, `previewToken`, `agentVersion`, `developmentMode`) preserve Kotlin named/default-argument source compatibility after recompilation, but change the generated Kotlin/Java constructor signatures (not strict drop-in AAR binary compatibility for compiled callers).
+- **Product questions & one-shot entry point (`LoopsProductQuestion`, `askProductQuestion`, `LoopsAIChat.fetchProductQuestions`, `LoopsEntryPoint`):** included in this release alongside the process-death recovery fix and native cart bridge.
 
 ### Fixed
 
