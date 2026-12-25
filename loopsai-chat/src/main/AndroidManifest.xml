@@ -9,6 +9,13 @@
             android:exported="false"
             android:windowSoftInputMode="adjustResize"
             android:theme="@style/Theme.AppCompat.Light.NoActionBar" />
+
+        <!-- Zero-touch Loops AI Analytics bootstrap: runs before
+             Application.onCreate so screen/touch tracking needs no host call. -->
+        <provider
+            android:name="com.loopsai.analytics.AnalyticsInitProvider"
+            android:authorities="${applicationId}.loopsai-analytics-init"
+            android:exported="false" />
     </application>
 
 </manifest>

@@ -232,6 +232,7 @@ class LoopsProductQuestionsTest {
             override fun onConversationActive() = Unit
             override fun onPersistSession(payload: JSONObject) = Unit
             override fun onWebOverlayChanged(opened: Boolean) = Unit
+            override fun onWidgetAnalyticsEvent(payload: JSONObject) = Unit
             override fun onCartRequest(request: LoopsCartRequest) = Unit
             override fun onProductQuestionStatus(payload: JSONObject) = Unit
         }

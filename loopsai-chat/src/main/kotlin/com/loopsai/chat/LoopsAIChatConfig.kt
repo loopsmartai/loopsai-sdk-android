@@ -34,6 +34,13 @@ data class LoopsAIChatConfig(
     val initialSearchQuery: String? = null,
     val initialSearchProductsOnly: Boolean = true
 ) {
+    init {
+        // Zero-touch analytics: every config creation applies the
+        // coordinator's SWR decision and starts the remote `zestConfig` fetch
+        // (idempotent per agent).
+        com.loopsai.chat.internal.LoopsAnalyticsCoordinator.attach(this)
+    }
+
     private companion object {
         val ENTRY_POINT_PATTERN = Regex("^[a-z0-9][a-z0-9_-]{0,63}$")
         val RESERVED_OPEN_SOURCES = setOf(

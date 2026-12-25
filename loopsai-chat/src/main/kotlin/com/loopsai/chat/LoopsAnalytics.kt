@@ -20,13 +20,31 @@ interface LoopsAnalyticsAdapter {
  * per-agent customer adapter (mirrors the web dispatcher).
  * The sink is isolated: a customer adapter can never suppress it.
  *
- * Mirror of the iOS `LoopsAnalyticsDispatcher`.
+ * Mirror of the iOS `LoopsAnalyticsDispatcher`. Public so a host can emit its
+ * own native events (e.g. a commerce funnel) through the same pipeline the
+ * bridge uses — every event also feeds `DataLayerCollector`, so the app
+ * needs zero collector code for catalog/favorite/search to be picked up.
  */
-class LoopsAnalyticsDispatcher internal constructor(
+class LoopsAnalyticsDispatcher(
     private val sink: LoopsAnalyticsAdapter?,
     private val customer: LoopsAnalyticsAdapter?
 ) {
-    internal fun dispatch(event: LoopsAnalyticsEvent) {
+    /**
+     * Host-originated dispatch: fans out to the adapters AND the native
+     * data-layer collector (`source: "app_android"`).
+     */
+    fun dispatch(event: LoopsAnalyticsEvent) {
+        com.loopsai.analytics.DataLayerCollector.ingest(event.event, event.payload)
+        sink?.send(event)
+        customer?.send(event)
+    }
+
+    /**
+     * Widget-originated dispatch (`trackEvent` bridge passthrough): adapters
+     * only. The collector must not re-ingest widget events as fake host
+     * events — they already arrive via `zestEvent` with `source: "widget"`.
+     */
+    internal fun dispatchFromWidget(event: LoopsAnalyticsEvent) {
         sink?.send(event)
         customer?.send(event)
     }
@@ -94,7 +112,14 @@ data class LoopsAnalyticsConfig(
     /** Always-on Loops sink endpoint (`null` disables the sink — e.g. tests). */
     val loopsSinkEndpoint: String? = null,
     /** The customer destination, if any (webhook / provider via [BlockAnalyticsAdapter]). */
-    val customerAdapter: LoopsAnalyticsAdapter? = null
+    val customerAdapter: LoopsAnalyticsAdapter? = null,
+
+    /**
+     * Loops AI Analytics host overrides — any field left `null` falls back to
+     * the remote `zestConfig` decision (or the built-in ingest default).
+     * `enabled: false` disables the native collector entirely.
+     */
+    val loopsAIAnalytics: com.loopsai.analytics.LoopsAIAnalyticsOptions? = null
 ) {
     internal fun makeDispatcher(): LoopsAnalyticsDispatcher {
         val sink = loopsSinkEndpoint?.let { LoopsSinkAdapter(it) }

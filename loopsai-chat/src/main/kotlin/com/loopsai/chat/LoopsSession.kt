@@ -52,11 +52,17 @@ class LoopsSessionStore internal constructor(private val prefs: SharedPreference
 
     /** Applies a `persistSession` payload from the web runtime. */
     internal fun applyPersistSession(payload: JSONObject) {
-        payload.optString("anonUserId").takeIf { it.isNotEmpty() }?.let { anonUserId = it }
+        val appliedUid = payload.optString("anonUserId").takeIf { it.isNotEmpty() }
+        appliedUid?.let { anonUserId = it }
         val agentId = payload.optString("agentId")
         val cid = payload.optString("conversationId")
         if (agentId.isNotEmpty() && cid.isNotEmpty()) {
             setConversationId(cid, agentId)
+        }
+        // Live conversation signal — analytics joins `conversation_id` onto
+        // the envelope from this call on (a cold start carries no stale id).
+        if (agentId.isNotEmpty()) {
+            com.loopsai.analytics.LoopsAIAnalytics.markChatSessionActive(agentId, appliedUid, cid)
         }
     }
 

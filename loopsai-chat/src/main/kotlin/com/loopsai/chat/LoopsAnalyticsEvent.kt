@@ -26,6 +26,28 @@ class LoopsAnalyticsEvent private constructor(
      */
     val payload: JSONObject
 ) {
+    /**
+     * Construct a canonical native event from a **host-side** action — e.g. the
+     * host app's own commerce funnel (`add_to_cart`, `begin_checkout`,
+     * `purchase`) — mirroring the web dispatcher's `trackCanonicalEvent`. Forces
+     * `channel:"android"` + `schema_version` and attaches native context, so
+     * host events look identical to bridge-relayed ones. Deliver it with
+     * [LoopsAnalyticsDispatcher.dispatch] or your own adapter.
+     *
+     * Mirror of the iOS `LoopsAnalyticsEvent.init(event:params:context:)`.
+     */
+    @JvmOverloads
+    constructor(
+        event: String,
+        params: JSONObject = JSONObject(),
+        context: LoopsAnalyticsContext = LoopsAnalyticsContext(),
+    ) : this(
+        event = event,
+        channel = CHANNEL,
+        kind = resolvedKind(params),
+        payload = mergedPayload(event, params, context),
+    )
+
     companion object {
         const val SCHEMA_VERSION = "1.0"
         const val CHANNEL = "android"
@@ -56,6 +78,29 @@ class LoopsAnalyticsEvent private constructor(
                 if (!merged.has(key)) merged.put(key, fields.get(key))
             }
             return LoopsAnalyticsEvent(name, CHANNEL, kind, merged)
+        }
+
+        /** `params.kind` wins when present (e.g. `"interaction"`); else `"ecommerce"`. */
+        private fun resolvedKind(params: JSONObject): String =
+            params.optString("kind").ifEmpty { "ecommerce" }
+
+        private fun mergedPayload(
+            event: String,
+            params: JSONObject,
+            context: LoopsAnalyticsContext,
+        ): JSONObject {
+            val merged = JSONObject(params.toString())
+            merged.put("event", event)
+            merged.put("schema_version", SCHEMA_VERSION)
+            merged.put("channel", CHANNEL)
+            merged.put("kind", resolvedKind(params))
+            val fields = context.fields()
+            val keys = fields.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                if (!merged.has(key)) merged.put(key, fields.get(key))
+            }
+            return merged
         }
     }
 }
@@ -88,7 +133,12 @@ data class LoopsAnalyticsContext(
     }
 
     companion object {
-        internal fun from(
+        /**
+         * Device-facts context for host-built events — fills `app_version`,
+         * `device`, `os_version` from the real [Context] (iOS default-init parity).
+         */
+        @JvmStatic
+        fun from(
             context: Context,
             locale: String?,
             anonUserId: String?,
