@@ -17,6 +17,20 @@ internal object LoopsChatWebViewPool {
     private val warm = HashMap<String, LoopsChatEngine>()
     private val lru = ArrayList<String>()
 
+    /** Every live engine — pooled or not. `keepAliveEnabled=false` engines
+     * never enter `warm` but must still receive consent broadcasts. */
+    private val live = HashSet<LoopsChatEngine>()
+
+    @Synchronized
+    fun track(engine: LoopsChatEngine) {
+        live.add(engine)
+    }
+
+    @Synchronized
+    fun untrack(engine: LoopsChatEngine) {
+        live.remove(engine)
+    }
+
     /**
      * Borrow a warm engine for [key], or `null` if none is reusable. Only an engine
      * that is **idle** (no live presenter) and **ready** (completed the `ready`
@@ -61,6 +75,32 @@ internal object LoopsChatWebViewPool {
     fun purge(key: String) {
         warm.remove(key)?.teardown()
         lru.remove(key)
+    }
+
+    /** Last host CMP verdict — replayed into every engine's init handshake so
+     * consent granted before `ready` still reaches the web consent gate. */
+    @Volatile
+    internal var lastAnalyticsConsent: Boolean? = null
+        private set
+
+    /**
+     * `setAnalyticsConsent` — broadcast to every open/warm engine WebView
+     * (engines that aren't ready receive consent through the init handshake).
+     */
+    @Synchronized
+    fun broadcastAnalyticsConsent(granted: Boolean) {
+        lastAnalyticsConsent = granted
+        // `live` covers unpooled (keepAliveEnabled=false) engines that `warm`
+        // never sees; warm ∪ live without duplicates.
+        for (engine in live + warm.values) {
+            if (engine.isWebReady) {
+                engine.bridge.send(
+                    engine.webView,
+                    LoopsAIBridgeProtocol.NativeAction.SET_ANALYTICS_CONSENT,
+                    org.json.JSONObject().put("granted", granted),
+                )
+            }
+        }
     }
 
     /** Drop every warm engine. Exposed to hosts via `LoopsAIChat.clearWebCache()`. */

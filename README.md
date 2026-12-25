@@ -28,7 +28,7 @@ Add the dependency to your app-level `build.gradle.kts`:
 
 ```kotlin
 dependencies {
-    implementation("com.github.loopsmartai:loopsai-sdk-android:1.0.2")
+    implementation("com.github.loopsmartai:loopsai-sdk-android:1.6.0")
 }
 ```
 
@@ -309,7 +309,15 @@ LoopsAIChatView(
 
 ## Analytics
 
-Analytics flow **through the SDK** on the shared canonical schema. The web
+Analytics flow **through the SDK** on the shared canonical schema. Two
+separate paths live under this heading:
+`LoopsAnalyticsConfig.customerAdapter` forwards chat widget events (and your
+own `dispatch` calls) to your own analytics provider — Firebase, Mixpanel, a
+webhook — plus the always-on Loops sink. `LoopsAIAnalytics` /
+`DataLayerCollector.ingestFirebase` are the separate collector that sends the
+app's commerce funnel to Loops AI Analytics.
+
+The web
 runtime's events cross the bridge, are relabelled with
 `channel: "android"` + native context (`app_version`/`device`/`os_version`),
 and fan out to an always-on Loops sink plus an optional customer adapter:
@@ -329,6 +337,72 @@ val config = LoopsAIChatConfig(
 
 Built-in adapters: `LoopsSinkAdapter`, `HttpWebhookAdapter` (raw JSON POST),
 `BlockAnalyticsAdapter` (Firebase/Mixpanel/Segment without a core dependency).
+
+### Native analytics collector
+
+Beyond relaying widget events, the SDK ships a **native collector** that
+captures app-side analytics itself. It starts **zero-touch**: creating any
+`LoopsAIChatConfig` (even for an availability probe, before any chat UI is
+shown) configures the pipeline, and a cold app start restores it from the
+previous session before `Application.onCreate` finishes. There is no endpoint
+or ingest configuration — the ingest host is derived from the chat
+environment.
+
+**Automatic events** — no code required: `screen_view` / `screen_exit` (with
+duration and scroll depth), tap/touch interactions, session management
+(30 min idle timeout), anonymous visitor identity, and `conversation_id`
+stitching once a chat conversation goes live.
+
+**Manual commerce events** for your funnel:
+
+```kotlin
+LoopsAIAnalytics.track("add_to_cart", mapOf(
+    "value" to 890.0, "currency" to "TRY",
+    "items" to listOf(mapOf("product_id" to "SKU-1", "price" to 890.0, "quantity" to 1)),
+))
+LoopsAIAnalytics.trackPurchase(orderId, total, "TRY", items)   // items: List<AnalyticsLineItem>
+```
+
+Also available: `trackListingItemClick`, `trackSearchSubmit`,
+`trackSearchResultsUpdate`, `trackLinkClick`, `screen` (manual screen
+attribution), `captureDeepLink` (campaign attribution). Events tracked before
+the pipeline starts are buffered in memory (up to 50) and replayed in order.
+Consented events that cannot be delivered are kept on the device and sent later.
+
+**GA4/Firebase ingestion** — if your app already logs standard GA4 e-commerce
+events (`view_item`, `view_item_list`, `select_item`, `add_to_cart`,
+`remove_from_cart`, `add_to_wishlist`, `begin_checkout`, `purchase`, `search`,
+`view_search_results`) through Firebase Analytics, you can forward them into
+the Loops pipeline instead of re-instrumenting: Android has no method
+interception, so pass each `logEvent` payload to
+`DataLayerCollector.ingestFirebase(name, params)` next to your existing call —
+or simply use `LoopsAIAnalytics.track`, which is the recommended path for new
+instrumentation. The web `dataLayer` contract is ingested the same way.
+Duplicate copies of one action arriving on different channels are
+deduplicated. Opt out via `LoopsAIAnalyticsOptions(autoHookFirebase = false)`.
+
+**Consent** — the collector is quiet until consent: events are buffered
+on-device only and nothing transmits before a grant. Wire your CMP once:
+
+```kotlin
+LoopsAIChat.setAnalyticsConsent(granted)   // or fragment.setAnalyticsConsent(...)
+```
+
+Denying consent cancels in-flight sends, detaches every observer, and wipes
+persisted identity/cart state. The server can additionally dictate
+`consent_mode` (`auto_grant` / `explicit_opt_in`) remotely.
+
+**Controls** — merchant-side, no app update needed: an on/off switch per
+channel, a collector ruleset that maps merchant-specific event names onto
+the canonical funnel (e.g. `custom_add` → `add_to_cart`), and `capture_query`
+(off by default — query strings are stripped). Host-side opt-out:
+`LoopsAIAnalyticsOptions(enabled = false)` on the chat config disables the
+collector entirely. `autoTrackScreens` / `autoTrackTouches` can be turned off
+for fully manual instrumentation.
+
+**Privacy** — paths and properties are sanitized (numeric ids, emails and
+token-shaped segments are redacted); query strings are dropped unless
+explicitly enabled; no authentication credentials are ever collected.
 
 ---
 

@@ -8,6 +8,7 @@ import android.webkit.WebStorage
 import android.webkit.WebView
 import androidx.fragment.app.FragmentManager
 import com.loopsai.chat.internal.LoopsAIChatRegistry
+import com.loopsai.chat.internal.LoopsAnalyticsCoordinator
 import com.loopsai.chat.internal.LoopsChatWebViewPool
 import com.loopsai.chat.internal.LoopsHttp
 import org.json.JSONObject
@@ -84,6 +85,10 @@ object LoopsAIChat {
         environment: LoopsEnvironment = LoopsEnvironment.Production,
         completion: (Boolean) -> Unit
     ) {
+        // Zero-touch cold-start hook: availability checks happen on app
+        // launch, and constructing `LoopsAIChatConfig` attaches the analytics
+        // coordinator idempotently so tracking runs before the chat is opened.
+        LoopsAIChatConfig(agentId = agentId, environment = environment)
         val url = "${environment.baseUrl.trimEnd('/')}/api/embed/$agentId/style"
         LoopsHttp.get(url) { response ->
             val available = if (response.error != null || response.body == null) {
@@ -128,6 +133,25 @@ object LoopsAIChat {
     }
 
     /**
+     * Host CMP consent — applied both to the native analytics collector
+     * (`LoopsAIAnalytics.setConsent`) and to every open/warm chat runtime
+     * (`setAnalyticsConsent`). `false` stops sends and wipes identities.
+     */
+    @JvmStatic
+    fun setAnalyticsConsent(granted: Boolean) {
+        LoopsAnalyticsCoordinator.applyConsent(granted)
+    }
+
+    /**
+     * Read-only analytics identity/session snapshot for the host's own
+     * backend calls (Search API and friends). `null` when the collector isn't
+     * running or consent is revoked — never mints identity on its own.
+     */
+    @JvmStatic
+    fun getAnalyticsClientContext(): com.loopsai.analytics.LoopsAIAnalyticsClientContext? =
+        com.loopsai.analytics.LoopsAIAnalytics.getClientContext()
+
+    /**
      * Drop every kept-alive chat runtime (the warm WebView pool). Call on logout /
      * account switch, or under memory pressure, so the next presentation cold-loads
      * fresh. The shared cookies / localStorage are unaffected — use [resetAllData]
@@ -158,6 +182,7 @@ object LoopsAIChat {
     ) {
         LoopsChatWebViewPool.purgeAll()
         sessionStore.reset()
+        com.loopsai.analytics.LoopsAIAnalytics.clearChatSessionIdentity()
 
         CookieManager.getInstance().removeAllCookies(null)
         CookieManager.getInstance().flush()

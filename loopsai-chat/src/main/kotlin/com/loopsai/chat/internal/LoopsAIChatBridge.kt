@@ -50,6 +50,8 @@ internal class LoopsAIChatBridge(
         fun onConversationActive()
         fun onPersistSession(payload: JSONObject)
         fun onWebOverlayChanged(opened: Boolean)
+        /** `zestEvent` bridge action — the widget analytics mirror (`source: "widget"`). */
+        fun onWidgetAnalyticsEvent(payload: JSONObject)
         fun onCartRequest(request: LoopsCartRequest)
         fun onProductQuestionStatus(payload: JSONObject)
     }
@@ -74,11 +76,16 @@ internal class LoopsAIChatBridge(
             LoopsAIBridgeProtocol.WebAction.CLOSE_CHAT ->
                 host.onCloseRequested()
 
-            LoopsAIBridgeProtocol.WebAction.OPEN_PRODUCT,
+            LoopsAIBridgeProtocol.WebAction.OPEN_PRODUCT -> {
+                feedProductCatalog(payload)
+                host.onMessageEvent(mapOf("action" to action.raw, "payload" to payload))
+            }
+
             LoopsAIBridgeProtocol.WebAction.OPEN_MODULE ->
                 host.onMessageEvent(mapOf("action" to action.raw, "payload" to payload))
 
             LoopsAIBridgeProtocol.WebAction.OPEN_EXTERNAL_URL -> {
+                feedProductCatalog(payload)
                 val url = payload.optString("url")
                 if (url.isNotEmpty()) host.onOpenUrlRequested(url)
             }
@@ -88,6 +95,9 @@ internal class LoopsAIChatBridge(
 
             LoopsAIBridgeProtocol.WebAction.TRACK_EVENT ->
                 host.onTrackEvent(payload)
+
+            LoopsAIBridgeProtocol.WebAction.ANALYTICS_EVENT ->
+                host.onWidgetAnalyticsEvent(payload)
 
             LoopsAIBridgeProtocol.WebAction.RESPONDING_STATE_CHANGE ->
                 host.onResponding(payload.optBoolean("isResponding", false))
@@ -231,10 +241,39 @@ internal class LoopsAIChatBridge(
 
     fun sendInitContext(webView: WebView) {
         send(webView, LoopsAIBridgeProtocol.NativeAction.INIT_CONTEXT, initContextPayload())
+        feedAnalyticsProductContext(config.initialContext)
     }
 
     fun sendUpdateContext(webView: WebView, context: LoopsAIChatContext) {
         send(webView, LoopsAIBridgeProtocol.NativeAction.UPDATE_CONTEXT, context.toPayload())
+        feedAnalyticsProductContext(context)
+    }
+
+    /** Host-reported `productContext` → the active screen's analytics context. */
+    private fun feedAnalyticsProductContext(context: LoopsAIChatContext?) {
+        val product = context?.productContext ?: return
+        com.loopsai.analytics.LoopsAIAnalytics.updateProductContext(
+            productCode = product["productCode"],
+            productName = product["productName"],
+            productPrice = product["productPrice"],
+            productCurrency = product["productCurrency"],
+            pageType = product["pageType"],
+        )
+    }
+
+    /** Product ids travelling through outbound actions enrich the session
+     * product catalog (native touch resolver attribution). */
+    private fun feedProductCatalog(payload: JSONObject) {
+        val code = payload.optString("productCode")
+            .ifEmpty { payload.optString("code") }
+            .ifEmpty { payload.optString("product_id") }
+        if (code.isEmpty()) return
+        com.loopsai.analytics.LoopsAIAnalytics.updateProductContext(
+            productCode = code,
+            productName = payload.optString("name").ifEmpty { payload.optString("productName") },
+            productPrice = payload.optString("price").ifEmpty { payload.optString("productPrice") },
+            productCurrency = payload.optString("currency").ifEmpty { payload.optString("productCurrency") },
+        )
     }
 
     private fun inject(webView: WebView, envelope: JSONObject, onDelivered: (() -> Unit)? = null) {

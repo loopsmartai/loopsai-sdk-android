@@ -35,6 +35,7 @@ internal object LoopsAIBridgeProtocol {
         OPEN_EXTERNAL_URL("openExternalUrl"),
         REQUEST_TOKEN_REFRESH("requestTokenRefresh"),
         TRACK_EVENT("trackEvent"),                  // analytics passthrough
+        ANALYTICS_EVENT("zestEvent"),               // widget analytics mirror → Loops AI Analytics (`source: "widget"`)
         RESPONDING_STATE_CHANGE("respondingStateChange"),
         PRODUCT_QUOTE_CHANGED("productQuoteChanged"),
         CONVERSATION_ACTIVE("conversationActive"),

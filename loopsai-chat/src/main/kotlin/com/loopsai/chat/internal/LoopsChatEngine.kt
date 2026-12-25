@@ -194,6 +194,8 @@ internal class LoopsChatEngine(
                 return true
             }
         }
+
+        LoopsChatWebViewPool.track(this)
     }
 
     private fun routeOutboundUrl(url: String) {
@@ -230,6 +232,7 @@ internal class LoopsChatEngine(
         get() = fileChooserCallbacks.isPending
 
     fun teardown() {
+        LoopsChatWebViewPool.untrack(this)
         cancelPendingFileChooser()
         if (usesJsInterface) JavaScriptInterfaceBridge.detach(webView)
         (webView.parent as? android.view.ViewGroup)?.removeView(webView)
@@ -245,6 +248,12 @@ internal class LoopsChatEngine(
         if (!didSendInit) {
             didSendInit = true
             bridge.sendInitConfig(webView, hasCartHandler = presenter?.cartHandler != null)
+            (LoopsChatWebViewPool.lastAnalyticsConsent
+                ?: com.loopsai.analytics.AnalyticsColdStart.persistedHostConsent(webView.context)
+                ?: config.analytics.loopsAIAnalytics?.consentGiven)?.let {
+                bridge.send(webView, LoopsAIBridgeProtocol.NativeAction.SET_ANALYTICS_CONSENT,
+                    JSONObject().put("granted", it))
+            }
             bridge.sendInitContext(webView)
         }
         presenter?.onEngineReady()
@@ -258,8 +267,23 @@ internal class LoopsChatEngine(
             conversationId = sessionStore.conversationId(config.agentId)
         )
         val event = LoopsAnalyticsEvent.from(payload, context) ?: return
-        analyticsDispatcher.dispatch(event)
+        // Widget-sourced events only reach the host adapters — the native
+        // data-layer collector must not re-ingest them as `app_android`
+        // events (they already arrive via `zestEvent` as `source: "widget"`).
+        analyticsDispatcher.dispatchFromWidget(event)
         presenter?.let { it.listener?.onAnalyticsEvent(it, event) }
+    }
+
+    override fun onWidgetAnalyticsEvent(payload: JSONObject) {
+        // Widget analytics mirror: separate from `trackEvent` — this stream is
+        // written into Loops AI Analytics directly with `source: "widget"`.
+        // A second agent starting analytics does not stop this engine's
+        // webview from staying warm and still posting events — only forward
+        // when this engine's agent is the active one.
+        val activeAgent = com.loopsai.analytics.LoopsAIAnalytics._currentAgentId
+            ?: LoopsAnalyticsCoordinator.pendingAgentId
+        if (config.agentId != activeAgent) return
+        com.loopsai.analytics.LoopsAIAnalytics.handleWidgetBridgeEvent(payload)
     }
 
     override fun onPersistSession(payload: JSONObject) {
@@ -297,6 +321,8 @@ internal class LoopsChatEngine(
     }
 
     override fun onConversationActive() {
+        com.loopsai.analytics.LoopsAIAnalytics.markChatSessionActive(
+            config.agentId, null, null)
         presenter?.let { it.listener?.onConversationActive(it) }
     }
 

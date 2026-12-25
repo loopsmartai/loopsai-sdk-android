@@ -677,6 +677,7 @@ open class LoopsAIChatFragment : Fragment() {
         pendingProductQuestion = null
         presentationState.markInitialSearchConsumed()
         sessionStore.setConversationId(null, config.agentId)
+        com.loopsai.analytics.LoopsAIAnalytics.invalidateChatSession(config.agentId)
         startFreshOnNextLoad = true
         engine.isWebReady = false
         loadChat()
@@ -690,9 +691,12 @@ open class LoopsAIChatFragment : Fragment() {
      * @param granted `true` to grant analytics consent, `false` to deny it.
      */
     fun setAnalyticsConsent(granted: Boolean) {
+        // Global channel: the native collector and every warm runtime are
+        // updated together.
+        com.loopsai.chat.internal.LoopsAnalyticsCoordinator.applyConsent(granted)
         sendIfReady(
             LoopsAIBridgeProtocol.NativeAction.SET_ANALYTICS_CONSENT,
-            JSONObject().put("granted", granted)
+            JSONObject().put("granted", granted),
         )
     }
 

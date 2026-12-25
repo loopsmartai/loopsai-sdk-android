@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.0] - 2026-12-25
+
+### Added — Loops AI Advanced Analytics (`LoopsAIAnalytics`)
+
+- **Embedded native analytics collector (`com.loopsai.analytics.LoopsAIAnalytics`)**: bundled in `loopsai-sdk-android` and remotely controlled per-channel from the Loops AI dashboard (`Android App` channel, fail-closed when disabled). Shares `site_visitor_id` / `site_session_id` with the embedded chat WebView for unified line-item attribution.
+- **Offline queue & batch delivery**: consented events are kept in a backup-excluded on-device queue (up to 200 events or 1 MB, prioritizing commerce events) and sent in batches. Checkout, purchase and background transitions trigger an immediate send; network errors, `429` and `5xx` responses are retried, and unsent events are replayed on the next launch.
+- **Consent propagation (`LoopsAIChat.setAnalyticsConsent(Boolean)`)**: single entry point that controls both the native collector and the embedded chat WebView. The last reported decision is remembered on the device; passing `false` stops emission and wipes unsent events and local anonymous identifiers.
+- **Commerce, search & Firebase bridge APIs**: `LoopsAIAnalytics.trackPurchase(...)`, `LoopsAIAnalytics.trackSearchSubmit(queryLength, resultCount)`, `LoopsAIAnalytics.screen(...)`, `LoopsAIAnalytics.track(...)`, and `DataLayerCollector.ingestFirebase(name, JSONObject)` for explicit forwarding from existing Firebase/GA4 wrappers.
+- **Host overrides (`LoopsAIAnalyticsOptions`)**: optional `loopsAIAnalytics` property on `LoopsAnalyticsConfig` (`null` fields fall back to remote dashboard config).
+
+### Changed
+
+- **`LoopsAnalyticsConfig` constructor surface (Kotlin/Java compatibility note):** the new optional `loopsAIAnalytics` parameter preserves Kotlin named/default-argument source compatibility after recompilation, but changes the generated `data class` constructor and `copy(...)` signatures (not strict drop-in AAR binary compatibility for precompiled callers).
+
 ## [1.5.0] - 2026-12-22
 
 ### Added — native cart bridge & media/navigation polish
